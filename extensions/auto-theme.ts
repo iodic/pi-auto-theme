@@ -1,5 +1,12 @@
 /**
- * Auto-switches pi theme based on macOS system appearance (dark/light mode).
+ * Auto-switches pi theme based on system appearance (dark/light mode).
+ *
+ * Detection methods (in order):
+ *   1. macOS: `defaults read -g AppleInterfaceStyle`
+ *   2. Linux (GNOME/GTK): `gsettings get org.gnome.desktop.interface color-scheme`
+ *   3. Linux (KDE): `kreadconfig5 --group General --key ColorScheme`
+ *   4. All platforms: OSC 11 terminal background color query
+ *   5. Fallback: COLORFGBG environment variable
  *
  * Polls system appearance every 3 seconds and applies the configured theme.
  * Config is saved to ~/.pi/agent/auto-theme.json.
@@ -9,8 +16,6 @@
  *   /auto-theme config   - Pick light & dark themes from installed themes
  *   /auto-theme on       - Enable auto-switching
  *   /auto-theme off      - Disable auto-switching
- *
- * macOS only — no-op on other platforms.
  */
 
 import { exec } from "node:child_process";
@@ -51,21 +56,208 @@ function saveConfig(config: AutoThemeConfig): void {
 	writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2) + "\n");
 }
 
-async function isDarkMode(): Promise<boolean> {
+// ---------------------------------------------------------------------------
+// Detection: macOS
+// ---------------------------------------------------------------------------
+
+async function detectMacOS(): Promise<boolean | null> {
+	if (process.platform !== "darwin") return null;
 	try {
 		const { stdout } = await execAsync(
 			"defaults read -g AppleInterfaceStyle",
 		);
 		return stdout.trim() === "Dark";
 	} catch {
-		// AppleInterfaceStyle is missing when in light mode
+		// AppleInterfaceStyle key is absent in light mode
 		return false;
 	}
 }
 
-function isMac(): boolean {
-	return process.platform === "darwin";
+// ---------------------------------------------------------------------------
+// Detection: Linux desktop environments
+// ---------------------------------------------------------------------------
+
+async function detectLinuxDE(): Promise<boolean | null> {
+	if (process.platform !== "linux") return null;
+
+	// GNOME / GTK-based (Ubuntu, Fedora, Pop!_OS, etc.)
+	try {
+		const { stdout } = await execAsync(
+			"gsettings get org.gnome.desktop.interface color-scheme",
+		);
+		const value = stdout.trim().replace(/'/g, "");
+		if (value === "prefer-dark") return true;
+		if (value === "prefer-light" || value === "default") return false;
+	} catch {
+		// gsettings not available or schema not found
+	}
+
+	// KDE Plasma
+	try {
+		const { stdout } = await execAsync(
+			"kreadconfig5 --group General --key ColorScheme",
+		);
+		const scheme = stdout.trim().toLowerCase();
+		if (scheme) {
+			return scheme.includes("dark");
+		}
+	} catch {
+		// kreadconfig5 not available
+	}
+
+	return null;
 }
+
+// ---------------------------------------------------------------------------
+// Detection: Windows
+// ---------------------------------------------------------------------------
+
+async function detectWindows(): Promise<boolean | null> {
+	if (process.platform !== "win32") return null;
+
+	try {
+		const { stdout } = await execAsync(
+			'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize" /v AppsUseLightTheme',
+		);
+		// Output contains "AppsUseLightTheme    REG_DWORD    0x0" (dark) or "0x1" (light)
+		const match = stdout.match(/AppsUseLightTheme\s+REG_DWORD\s+0x(\d+)/i);
+		if (match) {
+			return match[1] === "0"; // 0 = dark mode, 1 = light mode
+		}
+	} catch {
+		// Registry query failed
+	}
+
+	return null;
+}
+
+// ---------------------------------------------------------------------------
+// Detection: OSC 11 terminal background query
+// ---------------------------------------------------------------------------
+
+// Cache the OSC 11 result since terminal background rarely changes
+let osc11Cached: boolean | null | undefined = undefined;
+
+async function detectOSC11(): Promise<boolean | null> {
+	// Only attempt once — if it failed/timed out, don't retry every 3s
+	if (osc11Cached !== undefined) return osc11Cached;
+
+	const result = await queryTerminalBackground(500);
+	if (result === null) {
+		osc11Cached = null;
+		return null;
+	}
+
+	// Perceived luminance using sRGB coefficients
+	const luminance = (0.299 * result.r + 0.587 * result.g + 0.114 * result.b) / 255;
+	osc11Cached = luminance < 0.5; // true = dark
+	return osc11Cached;
+}
+
+function queryTerminalBackground(
+	timeoutMs: number,
+): Promise<{ r: number; g: number; b: number } | null> {
+	return new Promise((resolve) => {
+		const stdin = process.stdin;
+
+		if (!stdin.isTTY) {
+			resolve(null);
+			return;
+		}
+
+		const wasRaw = stdin.isRaw;
+		stdin.setRawMode(true);
+		stdin.resume();
+
+		let buffer = "";
+
+		const timeout = setTimeout(() => {
+			cleanup();
+			resolve(null);
+		}, timeoutMs);
+
+		function cleanup() {
+			clearTimeout(timeout);
+			stdin.removeListener("data", onData);
+			try {
+				stdin.setRawMode(wasRaw ?? false);
+			} catch {
+				// stdin may have been destroyed
+			}
+			stdin.pause();
+		}
+
+		function onData(data: Buffer) {
+			buffer += data.toString();
+			// Response: \e]11;rgb:RRRR/GGGG/BBBB\e\\  or  \e]11;rgb:RR/GG/BB\a
+			// Terminal may return 2 or 4 hex digits per channel
+			const match = buffer.match(
+				/\x1b\]11;rgb:([0-9a-fA-F]{2,4})\/([0-9a-fA-F]{2,4})\/([0-9a-fA-F]{2,4})/,
+			);
+			if (match) {
+				cleanup();
+				// Normalize to 0-255: take first 2 hex digits
+				const r = parseInt(match[1].substring(0, 2), 16);
+				const g = parseInt(match[2].substring(0, 2), 16);
+				const b = parseInt(match[3].substring(0, 2), 16);
+				resolve({ r, g, b });
+			}
+		}
+
+		stdin.on("data", onData);
+
+		// Send OSC 11 query: "what is the background color?"
+		process.stdout.write("\x1b]11;?\x07");
+	});
+}
+
+// ---------------------------------------------------------------------------
+// Detection: COLORFGBG environment variable (last resort)
+// ---------------------------------------------------------------------------
+
+function detectCOLORFGBG(): boolean | null {
+	const colorfgbg = process.env.COLORFGBG;
+	if (!colorfgbg) return null;
+
+	const parts = colorfgbg.split(";");
+	if (parts.length >= 2) {
+		const bg = parseInt(parts[parts.length - 1], 10);
+		if (!Number.isNaN(bg)) {
+			return bg < 8; // true = dark
+		}
+	}
+	return null;
+}
+
+// ---------------------------------------------------------------------------
+// Combined detection
+// ---------------------------------------------------------------------------
+
+async function isDarkMode(): Promise<boolean> {
+	// Try platform-specific detection first (these track system theme changes)
+	const mac = await detectMacOS();
+	if (mac !== null) return mac;
+
+	const linux = await detectLinuxDE();
+	if (linux !== null) return linux;
+
+	const win = await detectWindows();
+	if (win !== null) return win;
+
+	// Terminal-level detection (static — doesn't track system changes)
+	const osc = await detectOSC11();
+	if (osc !== null) return osc;
+
+	const colorfgbg = detectCOLORFGBG();
+	if (colorfgbg !== null) return colorfgbg;
+
+	// Default to dark
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Extension
+// ---------------------------------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
 	let intervalId: ReturnType<typeof setInterval> | null = null;
@@ -97,7 +289,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
-		if (!isMac() || !config.enabled) return;
+		if (!config.enabled) return;
 
 		const sync = applyTheme(ctx);
 		await sync();
@@ -117,11 +309,6 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("auto-theme", {
 		description: "Configure automatic dark/light theme switching",
 		handler: async (args, ctx) => {
-			if (!isMac()) {
-				ctx.ui.notify("auto-theme only works on macOS", "warning");
-				return;
-			}
-
 			const trimmed = (args ?? "").trim();
 
 			if (trimmed === "config") {
@@ -187,11 +374,20 @@ export default function (pi: ExtensionAPI) {
 				const dark = await isDarkMode();
 				const status = config.enabled ? "enabled" : "disabled";
 				const appearance = dark ? "dark" : "light";
+				const method = getDetectionMethod();
 				ctx.ui.notify(
-					`auto-theme [${status}]: system=${appearance}, dark → ${config.dark}, light → ${config.light}`,
+					`auto-theme [${status}]: system=${appearance} (${method}), dark → ${config.dark}, light → ${config.light}`,
 					"info",
 				);
 			}
 		},
 	});
+}
+
+/** Return a human-readable label for the detection method that will be used. */
+function getDetectionMethod(): string {
+	if (process.platform === "darwin") return "macOS";
+	if (process.platform === "win32") return "Windows registry";
+	if (process.platform === "linux") return "Linux DE / OSC 11";
+	return "fallback";
 }

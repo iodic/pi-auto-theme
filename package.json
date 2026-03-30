@@ -1,7 +1,7 @@
 {
   "name": "pi-auto-theme",
   "version": "1.0.0",
-  "description": "Automatically switch pi themes based on macOS system appearance (dark/light mode)",
+  "description": "Automatically switch pi themes based on system appearance (dark/light mode) — macOS, Linux, Windows",
   "keywords": ["pi-package"],
   "pi": {
     "extensions": ["extensions"]
