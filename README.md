@@ -4,6 +4,8 @@ Automatically switch [pi](https://github.com/badlogic/pi-mono) themes based on m
 
 Polls system dark/light mode every 3 seconds and applies the matching theme. Works with any installed pi themes.
 
+![pi-auto-theme](previews/preview.png)
+
 ## Install
 
 ```bash
