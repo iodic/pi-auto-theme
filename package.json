@@ -1,5 +1,5 @@
 {
-  "name": "pi-auto-theme",
+  "name": "pi-auto-theme-switcher",
   "version": "1.1.2",
   "description": "Automatically switch pi themes based on macOS system appearance (dark/light mode)",
   "license": "MIT",

@@ -1,22 +1,22 @@
-# pi-auto-theme
+# pi-auto-theme-switcher
 
 Automatically switch [pi](https://github.com/badlogic/pi-mono) themes based on macOS system appearance.
 
 Polls system dark/light mode every 3 seconds and applies the matching theme. Works with any installed pi themes.
 
-![pi-auto-theme](previews/preview.png)
+![pi-auto-theme-switcher](previews/preview.png)
 
 ## Install
 
 ```bash
-pi install git:github.com/iodic/pi-auto-theme
+pi install npm:pi-auto-theme-switcher
 ```
 
 Or add to `~/.pi/agent/settings.json`:
 
 ```json
 {
-  "packages": ["git:github.com/iodic/pi-auto-theme"]
+  "packages": ["npm:pi-auto-theme-switcher"]
 }
 ```
 
@@ -45,7 +45,7 @@ This opens a picker for both dark and light mode themes from all installed theme
 {
   "packages": [
     "git:github.com/iodic/pi-ayu-themes",
-    "git:github.com/iodic/pi-auto-theme"
+    "npm:pi-auto-theme-switcher"
   ]
 }
 ```
