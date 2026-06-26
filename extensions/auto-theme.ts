@@ -69,29 +69,39 @@ function isMac(): boolean {
 
 export default function (pi: ExtensionAPI) {
 	let intervalId: ReturnType<typeof setInterval> | null = null;
-	let currentAppearance: "dark" | "light" | null = null;
+	let lastErrorKey: string | null = null;
 	let config = loadConfig();
 
 	function applyTheme(ctx: {
 		ui: {
+			theme: { readonly name?: string };
 			setTheme: (name: string) => { success: boolean; error?: string };
 			notify: (msg: string, level: "info" | "warning" | "error") => void;
 		};
 	}) {
 		return async () => {
 			const dark = await isDarkMode();
-			const appearance = dark ? "dark" : "light";
+			const themeName = dark ? config.dark : config.light;
+			const activeThemeName = ctx.ui.theme.name;
 
-			if (appearance !== currentAppearance) {
-				currentAppearance = appearance;
-				const themeName = dark ? config.dark : config.light;
-				const result = ctx.ui.setTheme(themeName);
-				if (!result.success) {
-					ctx.ui.notify(
-						`auto-theme: theme "${themeName}" not found: ${result.error}`,
-						"warning",
-					);
-				}
+			if (activeThemeName === themeName) {
+				lastErrorKey = null;
+				return;
+			}
+
+			const result = ctx.ui.setTheme(themeName);
+			if (result.success) {
+				lastErrorKey = null;
+				return;
+			}
+
+			const errorKey = `${themeName}:${result.error ?? ""}`;
+			if (errorKey !== lastErrorKey) {
+				lastErrorKey = errorKey;
+				ctx.ui.notify(
+					`auto-theme: theme "${themeName}" not found: ${result.error}`,
+					"warning",
+				);
 			}
 		};
 	}
@@ -151,7 +161,7 @@ export default function (pi: ExtensionAPI) {
 				saveConfig(config);
 
 				// Force reapply
-				currentAppearance = null;
+				lastErrorKey = null;
 				const sync = applyTheme(ctx);
 				await sync();
 
@@ -174,7 +184,7 @@ export default function (pi: ExtensionAPI) {
 			} else if (trimmed === "on") {
 				config.enabled = true;
 				saveConfig(config);
-				currentAppearance = null;
+				lastErrorKey = null;
 				const sync = applyTheme(ctx);
 				await sync();
 				if (!intervalId) {
