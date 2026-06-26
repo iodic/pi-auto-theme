@@ -66,7 +66,21 @@ Saved to `~/.pi/agent/auto-theme.json`:
 
 ## Platform
 
-macOS only. Uses `osascript` to query system appearance. No-op on other platforms.
+macOS only. Uses `defaults read -g AppleInterfaceStyle` to query system appearance. No-op on other platforms.
+
+## Release
+
+Publishing is automated by GitHub Actions when a `vX.Y.Z` tag is pushed. The tag version must match `package.json`.
+
+One-time setup: add an npm automation token as the GitHub repository secret `NPM_TOKEN`.
+
+```bash
+npm version patch --no-git-tag-version
+git add package.json extensions/auto-theme.ts
+git commit -m "fix(auto-theme): describe change"
+git tag v$(node -p "require('./package.json').version")
+git push origin main --tags
+```
 
 ## License
 
